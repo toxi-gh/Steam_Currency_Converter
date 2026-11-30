@@ -128,8 +128,6 @@ The extension is installed from source:
 4. Click **Load unpacked** and select the extension folder.
 5. Open any page of the [Steam Store](https://store.steampowered.com/).
 
-To update, download the new version, replace the folder contents and click **Reload** on the extension card. Your settings are kept.
-
 ### Supported browsers
 
 The extension works in Chrome 120 or later and in any browser built on the same version of Chromium or newer:
