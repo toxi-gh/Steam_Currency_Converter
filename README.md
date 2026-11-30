@@ -194,28 +194,28 @@ Because of the site checks, Chrome says that the extension can read and change d
 ## Project structure
 
 ```
-├── manifest.json            Manifest (MV3)
-├── background.js            Service worker: rates, caches, regional prices, site warnings, updates
+├── manifest.json              Manifest (MV3)
+├── background.js              Service worker: rates, caches, regional prices, site warnings, updates
 ├── common/
-│   ├── shared.js            Currencies, regions, price formats, languages, settings
-│   ├── i18n.js              Interface translations
-│   ├── price-parser.js      Recognizing prices and amounts
-│   ├── rate-source.js       Reading rate, history and price responses
-│   └── theme.js             Theme colors, color picker and icon tinting
-├── popup/                   Extension popup: rate, chart, calculator, settings and first-run setup
+│   ├── shared.js              Currencies, regions, price formats, languages, settings
+│   ├── i18n.js                Interface translations
+│   ├── price-parser.js        Recognizing prices and amounts
+│   ├── rate-source.js         Reading rate, history and price responses
+│   └── theme.js               Theme colors, color picker and icon tinting
+├── popup/                     Extension popup: rate, chart, calculator, settings and first-run setup
 ├── steam/
-│   ├── content.js           Converting prices, tooltips and notifications on Steam pages
-│   ├── content.css          Colors for dual prices on the page
-│   └── regions.js           Prices in other regions and historical low
+│   ├── content.js             Converting prices, tooltips and notifications on Steam pages
+│   ├── content.css            Colors for dual prices on the page
+│   └── regions.js             Prices in other regions and historical low
 ├── guard/
-│   ├── guard.js             Address and page checks for fake Steam sites
-│   ├── guard-ui.js          Warning window and reminder
-│   ├── guard-page.js        Runs the checks on web pages
+│   ├── guard.js               Address and page checks for fake Steam sites
+│   ├── guard-ui.js            Warning window and reminder
+│   ├── guard-page.js          Runs the checks on web pages
 │   └── warning.html/.css/.js  Full-page warning
-├── _locales/                Extension name and description in 10 languages
-├── icons/                   Extension icons
-├── docs/images/             Images for the README
-└── LICENSE                  License: PolyForm Strict 1.0.0
+├── _locales/                  Extension name and description in 10 languages
+├── icons/                     Extension icons
+├── docs/images/               Images for the README
+└── LICENSE                    License: PolyForm Strict 1.0.0
 ```
 
 Plain JavaScript with no dependencies and no build step.
