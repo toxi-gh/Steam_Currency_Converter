@@ -1,7 +1,7 @@
 "use strict";
 
 const $ = id => document.getElementById(id);
-let state = {settings: SteamFX.normalizeSettings(), rateCache: {entries: {}}, rateFailures: {}};
+const state = {settings: SteamFX.normalizeSettings(), rateCache: {entries: {}}, rateFailures: {}};
 let loading = false;
 let loadVersion = 0;
 const pendingSettings = new Map();
@@ -31,7 +31,7 @@ const logo = document.querySelector(".brand img");
 const logoSource = new Image();
 let logoColor = "";
 let logoFrame = 0;
-const views = ["prices", "calculator", "settings"];
+const views = ["prices", "calculator", "chart", "settings"];
 let currentView = "prices";
 let viewOpener = null;
 let calcLoading = false;
@@ -47,6 +47,12 @@ const anchorRequests = new Set();
 const amountFields = {quick: {id: "calculator-amount", code: "", touched: false}, calc: {id: "calc-amount", code: "", touched: false}};
 let ratesLoaded = false;
 let quickReverse = false;
+const chart = {key: "", points: null, loading: false, error: "", active: -1, series: [], drawing: null, refocus: false};
+const drawings = new WeakMap();
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+let introPlayed = false;
+let setupShown = null;
+const chartDay = 24 * 60 * 60 * 1000;
 let updateInfo = null;
 const currencyPicker = {button: null, field: "", items: [], active: 0};
 let copyTimer = 0;
@@ -60,7 +66,26 @@ try {
     logoColor = cachedLogo.color;
   }
 } catch {}
-logoSource.src = "icons/128.png";
+logoSource.src = "../icons/128.png";
+
+function motionOn() {
+  return state.settings.animations && !reducedMotion.matches;
+}
+
+function playClass(element, names, duration = 800) {
+  const list = [names].flat();
+  clearTimeout(element.motionTimer);
+  element.classList.remove(...list);
+  void element.offsetWidth;
+  element.classList.add(...list);
+  element.motionTimer = setTimeout(() => element.classList.remove(...list), duration);
+}
+
+function flash(element, key) {
+  const previous = element.dataset.flashKey;
+  element.dataset.flashKey = key;
+  if (previous && key && previous !== key && motionOn()) playClass(element, "m-flash", 500);
+}
 
 function resizePopup() {
   if (resizeFrame || !viewReady) return;
@@ -134,6 +159,11 @@ function renderUI() {
   for (const element of document.querySelectorAll("[data-i18n-title]")) element.title = t(element.dataset.i18nTitle);
   for (const element of document.querySelectorAll("[data-i18n-placeholder]")) element.placeholder = t(element.dataset.i18nPlaceholder);
   const inSetup = !settings.setupDone;
+  document.body.classList.toggle("motion", motionOn());
+  if (!introPlayed) {
+    introPlayed = true;
+    if (motionOn()) playClass(document.body, "intro", 900);
+  }
   if (!$("setup").hidden && !inSetup) showView("prices");
   $("setup").hidden = !inSetup;
   $("app").hidden = inSetup;
@@ -144,6 +174,10 @@ function renderUI() {
   $("enabled-switch").classList.toggle("on", settings.enabled);
   const mode = SteamFX.displayMode(settings);
   for (const button of document.querySelectorAll("[data-mode]")) button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
+  for (const id of ["chart-show-tile", "settings-show-tile"]) $(id).checked = settings.chartTile;
+  $("settings-regions").checked = settings.regionPrices;
+  $("settings-guard").checked = settings.phishingGuard;
+  $("settings-animations").checked = settings.animations;
   $("manual-fields").hidden = !settings.manualEnabled;
   $("rate-auto").hidden = settings.manualEnabled;
   for (const button of document.querySelectorAll("[data-rate-mode]")) button.setAttribute("aria-checked", String((button.dataset.rateMode === "manual") === settings.manualEnabled));
@@ -160,7 +194,7 @@ function renderUI() {
   const accent = renderTheme();
   if (settingsLoaded) {
     try {
-      localStorage.setItem("popupState", JSON.stringify({accentColor: settings.accentColor, enabled: settings.enabled, language: settings.language, setupDone: settings.setupDone, setupStep: settings.setupStep}));
+      localStorage.setItem("popupState", JSON.stringify({accentColor: settings.accentColor, enabled: settings.enabled, language: settings.language, setupDone: settings.setupDone, setupStep: settings.setupStep, animations: settings.animations}));
     } catch {}
     if (!themeReady) {
       themeReady = true;
@@ -171,6 +205,9 @@ function renderUI() {
   renderRate();
   renderStats();
   renderUpdate();
+  $("manual-target").textContent = settings.targetCurrency;
+  requestHistory();
+  renderChart();
   if (!viewReady) {
     viewReady = true;
     resizePopup();
@@ -206,6 +243,7 @@ function fitRate() {
   fitResult();
   const rateValue = $("rate-value");
   const rate = SteamFX.resolveRate(state, state.settings.manualSourceCurrency);
+  flash(rateValue.parentElement, rate ? `${state.settings.manualSourceCurrency}|${state.settings.targetCurrency}|${rate.rate}` : "");
   if (!rate) {
     rateValue.textContent = "—";
     rateValue.removeAttribute("title");
@@ -219,6 +257,10 @@ function renderSetup() {
   const step = settings.setupStep;
   const last = SteamFX.setupSteps - 1;
   for (const element of document.querySelectorAll(".setup-step")) element.hidden = Number(element.dataset.step) !== step;
+  if (setupShown !== step) {
+    if (setupShown !== null && motionOn()) playClass(document.querySelector(`.setup-step[data-step="${step}"]`), [step > setupShown ? "m-forward" : "m-back", "m-enter"]);
+    setupShown = step;
+  }
   document.querySelectorAll(".setup-progress span").forEach((bar, index) => bar.classList.toggle("on", index <= step));
   $("setup-count").textContent = t("setupStep", {step: step + 1, total: SteamFX.setupSteps});
   $("setup-back").hidden = step === 0;
@@ -268,6 +310,7 @@ function buildLanguages() {
     button.type = "button";
     button.lang = code;
     button.dataset.language = code;
+    button.style.setProperty("--i", $("setup-languages").childElementCount);
     button.append(node("span", "", name), icon("check-icon"));
     button.addEventListener("click", () => chooseLanguage(code));
     $("setup-languages").append(button);
@@ -525,18 +568,78 @@ function closePicker(restoreFocus) {
   if (restoreFocus) $("custom-color").focus();
 }
 
+const sites = {"steam-currency.ru": "https://steam-currency.ru/", "marketnet.pro": "https://marketnet.pro/kb/steam-rate", "csfolder.com": "https://csfolder.com/ru/currencies"};
+const providers = {widget: "steam-currency.ru", table: "steam-currency.ru", marketnet: "marketnet.pro", csfolder: "csfolder.com"};
+
+function sourceInfo(rate, site, current) {
+  const info = rate.sources && typeof rate.sources === "object" ? rate.sources[site] : null;
+  if (info && typeof info === "object") return info;
+  return site === current ? {rate: rate.rate, updatedAt: rate.updatedAt} : null;
+}
+
+function renderSources(rate, current) {
+  const settings = state.settings;
+  const format = new Intl.DateTimeFormat(SteamFX.localeOf(settings.language), {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"});
+  const unit = unitText(settings.manualSourceCurrency);
+  $("source-items").replaceChildren(...Object.entries(sites).map(([site, url]) => {
+    const info = sourceInfo(rate, site, current);
+    const item = document.createElement("a");
+    item.className = "source-item";
+    item.href = url;
+    item.target = "_blank";
+    item.rel = "noopener noreferrer";
+    const copy = document.createElement("span");
+    copy.className = "source-copy";
+    const name = document.createElement("span");
+    name.className = "source-name";
+    const title = document.createElement("strong");
+    title.textContent = site;
+    name.append(title);
+    if (site === current) {
+      const badge = document.createElement("em");
+      badge.className = "source-badge";
+      badge.textContent = t("sourceInUse");
+      name.append(badge);
+    }
+    copy.append(name);
+    const details = document.createElement("small");
+    if (SteamFX.positiveRate(info?.rate)) {
+      const value = document.createElement("span");
+      value.className = "source-rate";
+      value.textContent = `${unit} = ${SteamFX.formatRateAmount(info.rate, settings.targetCurrency, 6)}`;
+      details.append(value);
+      if (SteamFX.validTimestamp(info.updatedAt)) {
+        const time = document.createElement("span");
+        time.textContent = t("sourceUpdated", {time: format.format(info.updatedAt)});
+        details.append(time);
+      }
+    } else if (info?.error) {
+      details.className = "failed";
+      details.textContent = t(info.error === "pair" ? "sourcePair" : "sourceFailed");
+    }
+    if (details.childNodes.length) copy.append(details);
+    item.append(copy, icon("link-icon"));
+    return item;
+  }));
+}
+
+function toggleSources(open, restoreFocus = false) {
+  if (open === !$("source-list").hidden) return;
+  $("source-list").hidden = !open;
+  $("source-toggle").setAttribute("aria-expanded", String(open));
+  if (!open && restoreFocus) $("source-toggle").focus();
+}
+
 function renderRate() {
   const settings = state.settings;
   const rate = SteamFX.resolveRate(state, settings.manualSourceCurrency);
-  const playwallet = rate?.source === "playwallet";
-  const provider = playwallet ? "PlayWallet" : "SteamCurrency";
-  const sourceLink = document.querySelector(".source-link");
-  const sourceUrl = playwallet ? "https://playwallet.bot/steam-currency" : "https://steam-currency.ru/";
-  sourceLink.href = sourceUrl;
-  $("menu-source").href = sourceUrl;
-  sourceLink.querySelector("strong").textContent = playwallet ? "playwallet.bot" : "steam-currency.ru";
-  sourceLink.hidden = !["widget", "table", "playwallet"].includes(rate?.source);
-  $("source-card").hidden = sourceLink.hidden;
+  const known = Object.hasOwn(providers, rate?.source);
+  const site = providers[known ? rate.source : "widget"];
+  $("menu-source").href = sites[site];
+  $("source-site").textContent = site;
+  $("source-card").hidden = !known;
+  if (known) renderSources(rate, site);
+  else toggleSources(false);
   $("menu-copy").disabled = !rate || rate.source === "identity";
   const key = SteamFX.pairKey(settings.manualSourceCurrency, settings.targetCurrency);
   const failure = state.rateFailures[key];
@@ -555,8 +658,9 @@ function renderRate() {
   else if (rate?.fetchedAt) {
     const time = new Intl.DateTimeFormat(SteamFX.localeOf(settings.language), {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"}).format(rate.fetchedAt);
     status.textContent = t("cached", {time});
-    status.title = provider;
+    status.title = site;
   } else status.textContent = rate ? "" : t("unavailable");
+  flash(status, status.textContent);
   let error = "";
   if (storageError) error = t("storageError");
   else if (!settings.manualEnabled && rate?.stale) error = t("staleHint");
@@ -644,6 +748,318 @@ function suggestAmount(field, code) {
   if ($(field.id).value !== value) $(field.id).value = value;
 }
 
+function chartKey() {
+  return `${state.settings.manualSourceCurrency}:${state.settings.targetCurrency}`;
+}
+
+function requestHistory(force = false) {
+  if (!ratesLoaded) return;
+  const settings = state.settings;
+  const key = chartKey();
+  if (settings.manualSourceCurrency === settings.targetCurrency) {
+    Object.assign(chart, {key, points: null, loading: false, error: "PAIR_UNAVAILABLE", active: -1});
+    return;
+  }
+  if (!force && chart.key === key && (chart.loading || chart.points || chart.error)) return;
+  if (chart.key !== key) Object.assign(chart, {points: null, error: "", active: -1});
+  Object.assign(chart, {key, loading: true, error: ""});
+  chrome.runtime.sendMessage({type: "GET_HISTORY", source: settings.manualSourceCurrency, target: settings.targetCurrency, force}).then(response => {
+    if (chart.key !== key) return;
+    chart.loading = false;
+    if (response?.ok && Array.isArray(response.history?.points)) Object.assign(chart, {points: response.history.points, error: ""});
+    else chart.error = response?.error === "PAIR_UNAVAILABLE" ? "PAIR_UNAVAILABLE" : "NETWORK";
+    renderChart();
+  }).catch(() => {
+    if (chart.key !== key) return;
+    Object.assign(chart, {loading: false, error: "NETWORK"});
+    renderChart();
+  });
+}
+
+function chartPoints() {
+  const entry = state.rateCache?.entries?.[chartKey()];
+  const rate = SteamFX.positiveRate(entry?.rate);
+  if (!rate || !SteamFX.validTimestamp(entry.fetchedAt)) return chart.points;
+  const date = new Date(entry.fetchedAt);
+  const day = [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(part => String(part).padStart(2, "0")).join("-");
+  const last = chart.points[chart.points.length - 1]?.[0];
+  return last && day <= last ? chart.points : [...chart.points, [day, rate]];
+}
+
+function chartSeries() {
+  if (!chart.points || chart.key !== chartKey()) return [];
+  const start = new Date(Date.now() - Number(state.settings.chartPeriod) * chartDay).toISOString().slice(0, 10);
+  const reverse = state.settings.chartReverse;
+  return chartPoints().filter(([day]) => day >= start).map(([day, rate]) => [day, reverse ? 1 / rate : rate]);
+}
+
+function chartCurrencies() {
+  const settings = state.settings;
+  return settings.chartReverse ? [settings.targetCurrency, settings.manualSourceCurrency] : [settings.manualSourceCurrency, settings.targetCurrency];
+}
+
+function chartStatus(series) {
+  if (series.length > 1) return "";
+  if (chart.loading) return t("chartLoading");
+  if (chart.error === "NETWORK") return t("chartError");
+  return chart.points || chart.error ? t("chartEmpty") : t("chartLoading");
+}
+
+function chartChange(series) {
+  if (series.length < 2) return null;
+  return series[series.length - 1][1] / series[0][1] - 1;
+}
+
+function changeText(trend) {
+  if (trend === null) return "";
+  const text = new Intl.NumberFormat(SteamFX.localeOf(state.settings.language), {style: "percent", signDisplay: "never", minimumFractionDigits: 1, maximumFractionDigits: 2}).format(Math.abs(trend));
+  return `${trend > 0 ? "▲" : trend < 0 ? "▼" : ""} ${text}`.trim();
+}
+
+function chartDate(day, long = false) {
+  const options = long || day.slice(0, 4) !== String(new Date().getUTCFullYear()) ? {day: "numeric", month: "short", year: "numeric", timeZone: "UTC"} : {day: "numeric", month: "short", timeZone: "UTC"};
+  return new Intl.DateTimeFormat(SteamFX.localeOf(state.settings.language), options).format(Date.parse(`${day}T00:00:00Z`));
+}
+
+function svgNode(tag, attributes = {}) {
+  const element = document.createElementNS(svgNamespace, tag);
+  for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
+  return element;
+}
+
+function chartGeometry(series, width, height, top, bottom, padding) {
+  const values = series.map(([, value]) => value);
+  let low = Math.min(...values);
+  let high = Math.max(...values);
+  if (high - low < high * 1e-9) {
+    low *= 0.99;
+    high *= 1.01;
+  }
+  const extra = (high - low) * padding;
+  low -= extra;
+  high += extra;
+  const times = series.map(([day]) => Date.parse(`${day}T00:00:00Z`));
+  const first = times[0];
+  const span = Math.max(1, times[times.length - 1] - first);
+  const points = series.map(([, value], index) => [(times[index] - first) / span * width, top + (1 - (value - low) / (high - low)) * (height - top - bottom)]);
+  return {points, low, high, y: value => top + (1 - (value - low) / (high - low)) * (height - top - bottom)};
+}
+
+function drawGhost(container) {
+  const width = Math.max(1, container.clientWidth);
+  const height = Math.max(1, container.clientHeight);
+  const key = `ghost|${width}|${height}`;
+  if (drawings.get(container)?.key === key) return;
+  const steps = Math.max(8, Math.round(width / 6));
+  const line = Array.from({length: steps + 1}, (_, index) => {
+    const x = index / steps * width;
+    const y = height * (0.55 - 0.16 * Math.sin(index / steps * Math.PI * 2.4 + 0.6) - 0.06 * Math.sin(index / steps * Math.PI * 6.2));
+    return `${index ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`;
+  }).join(" ");
+  const svg = svgNode("svg", {viewBox: `0 0 ${width} ${height}`, width, height, "aria-hidden": "true", focusable: "false"});
+  svg.append(svgNode("path", {d: line, class: "chart-ghost"}), svgNode("path", {d: line, class: "chart-comet", pathLength: "1"}));
+  container.querySelector("svg")?.remove();
+  container.prepend(svg);
+  drawings.set(container, {key});
+}
+
+function clearDrawing(container) {
+  container.querySelector("svg")?.remove();
+  drawings.delete(container);
+}
+
+function shapeChart(drawing) {
+  const {svg, geometry, width, height} = drawing;
+  for (const [name, value] of Object.entries({viewBox: `0 0 ${width} ${height}`, width, height})) svg.setAttribute(name, value);
+  const line = geometry.points.map(([x, y], index) => `${index ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ");
+  svg.querySelectorAll(".chart-grid").forEach((grid, index) => {
+    const y = geometry.y(geometry.low + (geometry.high - geometry.low) * (index ? 0.75 : 0.25)).toFixed(1);
+    for (const [name, value] of Object.entries({x1: 0, x2: width, y1: y, y2: y})) grid.setAttribute(name, value);
+  });
+  svg.querySelector(".chart-area").setAttribute("d", `${line} L${width} ${height} L0 ${height} Z`);
+  svg.querySelector(".chart-line").setAttribute("d", line);
+  const [x, y] = geometry.points[geometry.points.length - 1];
+  for (const dot of svg.querySelectorAll(".chart-ripple, .chart-end")) {
+    dot.setAttribute("cx", x);
+    dot.setAttribute("cy", y);
+  }
+  svg.querySelector(".chart-cursor line")?.setAttribute("y2", height);
+}
+
+function drawLine(container, series, options) {
+  const width = Math.max(1, container.clientWidth);
+  const height = Math.max(1, container.clientHeight);
+  const motion = motionOn();
+  const seriesKey = JSON.stringify(series);
+  const cached = drawings.get(container);
+  const current = cached?.drawing?.svg.isConnected && cached.series === seriesKey && cached.motion === motion ? cached.drawing : null;
+  if (current) {
+    current.animate = false;
+    if (current.width !== width || current.height !== height) {
+      Object.assign(current, {width, height, geometry: chartGeometry(series, width, height, options.top, options.bottom, options.padding)});
+      shapeChart(current);
+    }
+    return current;
+  }
+  const animate = motion && cached?.series !== seriesKey;
+  const drawn = className => animate ? `${className} m-draw` : className;
+  const svg = svgNode("svg", {"aria-hidden": "true", focusable: "false"});
+  const id = `${container.id}-fill`;
+  const gradient = svgNode("linearGradient", {id, x1: "0", y1: "0", x2: "0", y2: "1"});
+  gradient.append(svgNode("stop", {offset: "0%", "stop-color": "var(--accent)", "stop-opacity": options.fill}), svgNode("stop", {offset: "100%", "stop-color": "var(--accent)", "stop-opacity": "0"}));
+  const defs = svgNode("defs");
+  defs.append(gradient);
+  svg.append(defs);
+  if (options.grid) svg.append(svgNode("line", {class: drawn("chart-grid")}), svgNode("line", {class: drawn("chart-grid")}));
+  svg.append(svgNode("path", {fill: `url(#${id})`, class: drawn("chart-area")}));
+  svg.append(svgNode("path", {class: drawn("chart-line"), "stroke-width": options.stroke, ...animate ? {pathLength: "1"} : {}}));
+  if (animate) svg.style.setProperty("--draw", options.duration);
+  if (options.end && motion) svg.append(svgNode("circle", {r: 3.5, class: drawn("chart-ripple")}), svgNode("circle", {r: 3.5, class: drawn("chart-end")}));
+  const drawing = {svg, geometry: chartGeometry(series, width, height, options.top, options.bottom, options.padding), width, height, animate};
+  shapeChart(drawing);
+  container.querySelector("svg")?.remove();
+  container.prepend(svg);
+  drawings.set(container, {series: seriesKey, motion, drawing});
+  return drawing;
+}
+
+function syncTileSize() {
+  const size = document.querySelector(".rate-card").offsetHeight;
+  const row = document.querySelector(".rate-row");
+  if (size && row.style.getPropertyValue("--tile-size") !== `${size}px`) row.style.setProperty("--tile-size", `${size}px`);
+}
+
+function renderTile(series) {
+  const tile = $("chart-tile");
+  const visible = state.settings.chartTile;
+  tile.hidden = !visible;
+  document.querySelector(".rate-row").classList.toggle("single", !visible);
+  if (!visible) return;
+  syncTileSize();
+  const period = t(`period${state.settings.chartPeriod}`);
+  const trend = changeText(chartChange(series));
+  const status = chartStatus(series);
+  const ghost = Boolean(status) && chart.loading && motionOn();
+  $("tile-period").textContent = period;
+  $("tile-change").textContent = trend;
+  flash($("tile-change"), trend);
+  $("tile-status").textContent = status;
+  $("tile-status").hidden = !status || ghost;
+  tile.classList.toggle("loading", Boolean(status) && chart.loading);
+  tile.setAttribute("aria-label", [t("chartOpen"), period, status || trend].filter(Boolean).join(", "));
+  const plot = $("tile-plot");
+  plot.hidden = Boolean(status) && !ghost;
+  if (ghost) {
+    if (plot.clientWidth) drawGhost(plot);
+  } else if (status) clearDrawing(plot);
+  else if (plot.clientWidth) drawLine(plot, series, {top: 4, bottom: 2, padding: 0.08, fill: "0.32", stroke: "1.8", grid: false, duration: "1.1s"});
+}
+
+function renderChartCursor() {
+  const plot = $("chart-plot");
+  const tip = $("chart-tip");
+  const existing = plot.querySelector(".chart-cursor");
+  const drawing = chart.drawing;
+  const index = chart.active;
+  if (!drawing || index < 0 || index >= chart.series.length) {
+    existing?.remove();
+    tip.hidden = true;
+    return;
+  }
+  const [x, y] = drawing.geometry.points[index];
+  let cursor = existing && drawing.svg.contains(existing) ? existing : null;
+  if (!cursor) {
+    existing?.remove();
+    cursor = svgNode("g", {class: motionOn() ? "chart-cursor m-new" : "chart-cursor"});
+    cursor.append(svgNode("line", {x1: 0, x2: 0, y1: 0, y2: drawing.height}), svgNode("circle", {cx: 0, cy: 0, r: 4}));
+    drawing.svg.append(cursor);
+  }
+  cursor.firstChild.style.transform = `translateX(${x}px)`;
+  cursor.lastChild.style.transform = `translate(${x}px, ${y}px)`;
+  const [day, value] = chart.series[index];
+  tip.querySelector("strong").textContent = SteamFX.formatRateAmount(value, chartCurrencies()[1], 6);
+  tip.querySelector("span").textContent = chartDate(day, true);
+  tip.hidden = false;
+  const left = Math.min(drawing.width - tip.offsetWidth, Math.max(0, x - tip.offsetWidth / 2));
+  const above = y - tip.offsetHeight - 10;
+  tip.style.left = `${left}px`;
+  tip.style.top = `${above >= 0 ? above : Math.min(drawing.height - tip.offsetHeight, y + 10)}px`;
+}
+
+function renderChartView(series) {
+  const settings = state.settings;
+  const [unit, currency] = chartCurrencies();
+  const status = chartStatus(series);
+  const trend = changeText(chartChange(series));
+  $("chart-pair").textContent = `${unit} → ${currency}`;
+  $("chart-unit").textContent = unitText(unit);
+  const current = SteamFX.resolveRate(state, settings.manualSourceCurrency)?.rate;
+  const latest = series.length ? series[series.length - 1][1] : current ? settings.chartReverse ? 1 / current : current : null;
+  $("chart-value").textContent = latest ? SteamFX.formatRateAmount(latest, currency, 6) : "—";
+  flash(document.querySelector(".chart-now"), latest ? `${chartKey()}|${settings.chartReverse}|${latest}` : "");
+  $("chart-change").textContent = trend;
+  flash($("chart-change"), trend);
+  const spansYears = series.length > 1 && series[0][0].slice(0, 4) !== series[series.length - 1][0].slice(0, 4);
+  $("chart-range").textContent = series.length > 1 ? `${chartDate(series[0][0], spansYears)} — ${chartDate(series[series.length - 1][0], spansYears)}` : "";
+  const values = series.map(([, value]) => value);
+  $("chart-min").textContent = values.length ? SteamFX.formatRateAmount(Math.min(...values), currency, 5) : "—";
+  $("chart-max").textContent = values.length ? SteamFX.formatRateAmount(Math.max(...values), currency, 5) : "—";
+  $("chart-avg").textContent = values.length ? SteamFX.formatRateAmount(values.reduce((sum, value) => sum + value, 0) / values.length, currency, 5) : "—";
+  for (const id of ["chart-min", "chart-avg", "chart-max"]) flash($(id), $(id).textContent === "—" ? "" : $(id).textContent);
+  for (const button of document.querySelectorAll("[data-period]")) button.setAttribute("aria-pressed", String(button.dataset.period === settings.chartPeriod));
+  $("chart-reverse").checked = settings.chartReverse;
+  $("chart-reverse-hint").textContent = `${settings.targetCurrency} → ${settings.manualSourceCurrency}`;
+  const ghost = Boolean(status) && chart.loading && motionOn();
+  const message = $("chart-message");
+  message.hidden = !status || ghost;
+  message.querySelector("span").textContent = status;
+  const retry = $("chart-retry");
+  const retryFocused = document.activeElement === retry;
+  retry.hidden = !(chart.error === "NETWORK" && !chart.loading && status);
+  if (retryFocused && retry.hidden) {
+    chart.refocus = true;
+    $("chart-plot").focus();
+  } else if (chart.refocus && !retry.hidden && document.activeElement === $("chart-plot")) retry.focus();
+  if (!retry.hidden || !status) chart.refocus = false;
+  const plot = $("chart-plot");
+  const axis = $("chart-axis");
+  chart.series = series;
+  if (status || !plot.clientWidth) {
+    if (ghost && plot.clientWidth) drawGhost(plot);
+    else clearDrawing(plot);
+    chart.drawing = null;
+    axis.replaceChildren();
+    $("chart-tip").hidden = true;
+    plot.setAttribute("aria-label", status || t("chartTitle"));
+    return;
+  }
+  chart.drawing = drawLine(plot, series, {top: 8, bottom: 6, padding: 0.1, fill: "0.26", stroke: "2", grid: true, end: true, duration: ".9s"});
+  const middle = series[Math.floor((series.length - 1) / 2)][0];
+  const labels = [series[0][0], middle, series[series.length - 1][0]].map(day => chartDate(day));
+  if ([...axis.children].map(label => label.textContent).join("|") !== labels.join("|")) axis.replaceChildren(...labels.map(text => node("span", "", text)));
+  if (chart.drawing.animate) playClass(axis, "m-draw", 1000);
+  plot.setAttribute("aria-label", `${t("chartTitle")} ${unit} → ${currency}, ${t(`period${settings.chartPeriod}`)}: ${SteamFX.formatRateAmount(series[0][1], currency, 6)} → ${SteamFX.formatRateAmount(series[series.length - 1][1], currency, 6)}, ${trend}`);
+  if (chart.active >= series.length) chart.active = -1;
+  renderChartCursor();
+}
+
+function renderChart() {
+  const series = chartSeries();
+  renderTile(series);
+  if (currentView === "chart") renderChartView(series);
+}
+
+function moveChartCursor(clientX) {
+  const drawing = chart.drawing;
+  if (!drawing) return;
+  const x = clientX - $("chart-plot").getBoundingClientRect().left;
+  let best = 0;
+  for (const [index, [pointX]] of drawing.geometry.points.entries()) if (Math.abs(pointX - x) < Math.abs(drawing.geometry.points[best][0] - x)) best = index;
+  if (best === chart.active) return;
+  chart.active = best;
+  renderChartCursor();
+}
+
 function renderCalculator() {
   const settings = state.settings;
   const from = quickReverse ? settings.targetCurrency : settings.manualSourceCurrency;
@@ -656,6 +1072,8 @@ function renderCalculator() {
   const result = $("calculator-result");
   result.textContent = amount !== null && rate ? SteamFX.formatMoney(quickReverse ? amount / rate.rate : amount * rate.rate, to, settings) : "—";
   result.title = result.textContent;
+  flash(result, rate ? `${from}|${to}|${rate.rate}|${settings.precision}` : "");
+  flash($("calculator-source"), from);
   fitResult();
   $("calculator-amount").setAttribute("aria-invalid", String(amount === null));
   resizePopup();
@@ -673,6 +1091,7 @@ function renderUpdate() {
 function renderStats() {
   $("page-status").hidden = !pageStats;
   $("page-stats").textContent = !pageStats ? "" : state.settings.enabled ? t("converted", {count: pageStats.count}) : t("paused");
+  flash($("page-stats"), $("page-stats").textContent);
   $("page-status").classList.toggle("active", Boolean(state.settings.enabled && pageStats?.count));
   resizePopup();
 }
@@ -752,21 +1171,42 @@ async function readPageStats() {
 
 function showView(name, opener = null) {
   if (!views.includes(name)) return;
+  const origin = opener === $("chart-tile") ? opener.getBoundingClientRect() : null;
   closePicker(false);
   closeCurrencyPicker(false);
   closeRateMenu(false);
+  toggleSources(false);
   if (name !== "calculator") closeCalcPicker();
   const previous = currentView;
   currentView = name;
   for (const view of views) $(`${view}-panel`).hidden = view !== name;
   document.body.classList.toggle("subview", name !== "prices");
+  if (previous !== name) {
+    document.scrollingElement.scrollTop = 0;
+    if (name === "chart") drawings.delete($("chart-plot"));
+    if (motionOn() && viewReady) {
+      const panel = $(`${name}-panel`);
+      if (origin) {
+        const area = panel.getBoundingClientRect();
+        panel.style.setProperty("--zoom-x", `${Math.round(origin.left + origin.width / 2 - area.left)}px`);
+        panel.style.setProperty("--zoom-y", `${Math.round(origin.top + origin.height / 2 - area.top)}px`);
+        playClass(panel, "m-zoom");
+      } else playClass(panel, [name === "prices" ? "m-back" : "m-forward", "m-enter"]);
+      if (name === "prices" && previous === "chart" && !$("chart-tile").hidden) playClass($("chart-tile"), "m-return", 600);
+    }
+  }
   if (name === "prices") {
     fitRate();
-    if (previous !== "prices" && viewOpener?.isConnected) viewOpener.focus();
+    if (previous !== "prices" && viewOpener?.isConnected) (viewOpener.getClientRects().length ? viewOpener : $("rate-menu-button")).focus();
     viewOpener = null;
   } else {
     if (opener) viewOpener = opener;
     if (opener && document.activeElement === opener) $(`${name}-panel`).querySelector("[data-back]").focus();
+  }
+  if (name === "chart") {
+    chart.active = -1;
+    renderChart();
+    requestHistory();
   }
   if (name === "calculator") {
     if (previous !== "calculator") amountFields.calc.touched = false;
@@ -926,6 +1366,7 @@ function renderCalcView() {
     item.hint.hidden = !main;
     item.value.textContent = text || (amount === null ? "—" : calcLoading ? "…" : t("rowNoRate"));
     item.value.classList.toggle("missing", !text);
+    flash(item.value, rate ? `${settings.calcSource}|${rate.rate}|${settings.precision}` : "");
     item.copy.dataset.value = text;
     item.copy.disabled = !text;
     item.copy.title = t("calcCopy");
@@ -936,7 +1377,11 @@ function renderCalcView() {
     return item.row;
   });
   const container = $("calc-rows");
-  if (!rowDrag && (items.length !== container.children.length || items.some((row, index) => container.children[index] !== row))) container.replaceChildren(...items);
+  if (!rowDrag && (items.length !== container.children.length || items.some((row, index) => container.children[index] !== row))) {
+    const before = new Set(container.children);
+    container.replaceChildren(...items);
+    if (before.size && motionOn()) for (const row of items) if (!before.has(row)) playClass(row, "m-new", 600);
+  }
   container.hidden = !items.length;
   container.classList.toggle("single", items.length < 2);
   const automatic = !settings.manualEnabled;
@@ -981,8 +1426,7 @@ async function loadCalcRates(force = false) {
   }
 }
 
-async function copyValue(code, text) {
-  if (!text) return;
+async function writeClipboard(text) {
   try {
     await navigator.clipboard.writeText(text);
   } catch {
@@ -992,6 +1436,11 @@ async function copyValue(code, text) {
     document.execCommand("copy");
     area.remove();
   }
+}
+
+async function copyValue(code, text) {
+  if (!text) return;
+  await writeClipboard(text);
   copiedCode = code;
   $("calc-announce").textContent = t("calcCopied", {value: text});
   clearTimeout(copiedTimer);
@@ -1007,6 +1456,7 @@ function buildCalcGrid() {
     const button = node("button", "", code);
     button.type = "button";
     button.dataset.code = code;
+    button.style.setProperty("--i", $("calc-grid").childElementCount);
     button.addEventListener("click", () => toggleCalcCurrency(code));
     $("calc-grid").append(button);
   }
@@ -1107,6 +1557,7 @@ function renderCurrencyList() {
     option.id = `currency-option-${code}`;
     option.tabIndex = -1;
     option.dataset.code = code;
+    option.style.setProperty("--i", index);
     option.setAttribute("role", "option");
     option.setAttribute("aria-selected", String(code === selected));
     option.addEventListener("pointerdown", event => event.preventDefault());
@@ -1170,6 +1621,7 @@ function openCurrencyPicker(button) {
   $("currency-list").tabIndex = language ? 0 : -1;
   $("currency-picker").setAttribute("aria-label", language ? t("language") : button.dataset.label ? t(button.dataset.label) : button.closest("[class$='field']")?.querySelector("span")?.textContent || t("search"));
   $("currency-picker").hidden = false;
+  if (motionOn()) playClass($("currency-picker"), "m-open", 500);
   positionCurrencyPicker();
   renderCurrencyList();
   pickerFocus().focus();
@@ -1230,16 +1682,7 @@ async function copyRate() {
   const settings = state.settings;
   const rate = SteamFX.resolveRate(state, settings.manualSourceCurrency);
   if (!rate) return;
-  const text = `${unitText(settings.manualSourceCurrency)} = ${SteamFX.formatRateAmount(rate.rate, settings.targetCurrency)}`;
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    const area = node("textarea", "visually-hidden", text);
-    document.body.append(area);
-    area.select();
-    document.execCommand("copy");
-    area.remove();
-  }
+  await writeClipboard(`${unitText(settings.manualSourceCurrency)} = ${SteamFX.formatRateAmount(rate.rate, settings.targetCurrency)}`);
   $("menu-copy").classList.add("copied");
   $("menu-copy").querySelector("span").textContent = t("copied");
   clearTimeout(copyTimer);
@@ -1249,6 +1692,7 @@ async function copyRate() {
 function swapCurrencies() {
   const settings = state.settings;
   if (settings.manualSourceCurrency === settings.targetCurrency) return;
+  if (motionOn()) playClass(document.querySelector(".pair-row"), "m-swap", 600);
   change({manualSourceCurrency: settings.targetCurrency, targetCurrency: settings.manualSourceCurrency}, true);
 }
 
@@ -1260,25 +1704,91 @@ for (const button of document.querySelectorAll("[data-back]")) button.addEventLi
 });
 function selectOnFocus(input) {
   let pointerFocus = false;
-  input.addEventListener("mousedown", () => {
+  let caret = null;
+  input.addEventListener("mousedown", event => {
+    if (event.detail === 2 && document.activeElement === input) {
+      event.preventDefault();
+      const position = input.selectionStart === input.selectionEnd ? input.selectionStart : caret ?? input.value.length;
+      input.setSelectionRange(position, position);
+      pointerFocus = false;
+      return;
+    }
     pointerFocus = document.activeElement !== input;
   });
-  input.addEventListener("focus", () => input.select());
-  input.addEventListener("mouseup", event => {
+  input.addEventListener("focus", () => {
+    if (!pointerFocus) input.select();
+  });
+  input.addEventListener("blur", () => {
+    pointerFocus = false;
+  });
+  input.addEventListener("click", () => {
+    caret = input.selectionStart === input.selectionEnd ? input.selectionStart : null;
     if (!pointerFocus) return;
     pointerFocus = false;
-    event.preventDefault();
     input.select();
   });
 }
 
 selectOnFocus($("calculator-amount"));
 document.querySelector(".amount-box").addEventListener("mousedown", event => {
-  if (event.target === $("calculator-amount")) return;
+  const input = $("calculator-amount");
+  if (event.target === input) return;
   event.preventDefault();
-  $("calculator-amount").focus();
+  if (event.detail === 2 && document.activeElement === input) input.setSelectionRange(input.value.length, input.value.length);
+  input.focus();
 });
 selectOnFocus($("calc-amount"));
+$("chart-tile").addEventListener("click", event => showView("chart", event.currentTarget));
+document.querySelector(".tile-slot").addEventListener("click", event => {
+  if (event.target === event.currentTarget) $("chart-tile").click();
+});
+$("menu-chart").addEventListener("click", () => {
+  closeRateMenu(false);
+  showView("chart", $("rate-menu-button"));
+});
+$("chart-retry").addEventListener("click", () => {
+  requestHistory(true);
+  renderChart();
+});
+for (const button of document.querySelectorAll("[data-period]")) button.addEventListener("click", () => {
+  chart.active = -1;
+  change({chartPeriod: button.dataset.period});
+});
+$("chart-reverse").addEventListener("change", event => change({chartReverse: event.target.checked}));
+for (const id of ["chart-show-tile", "settings-show-tile"]) $(id).addEventListener("change", event => change({chartTile: event.target.checked}));
+$("settings-regions").addEventListener("change", event => change({regionPrices: event.target.checked}));
+$("settings-guard").addEventListener("change", event => change({phishingGuard: event.target.checked}));
+$("settings-animations").addEventListener("change", event => change({animations: event.target.checked}));
+reducedMotion.addEventListener("change", renderUI);
+$("chart-plot").addEventListener("pointermove", event => moveChartCursor(event.clientX));
+$("chart-plot").addEventListener("pointerdown", event => moveChartCursor(event.clientX));
+$("chart-plot").addEventListener("pointerleave", () => {
+  if (document.activeElement === $("chart-plot")) return;
+  chart.active = -1;
+  renderChartCursor();
+});
+$("chart-plot").addEventListener("focus", () => {
+  if (chart.active < 0 && chart.series.length > 1) chart.active = chart.series.length - 1;
+  renderChartCursor();
+});
+$("chart-plot").addEventListener("blur", () => {
+  chart.active = -1;
+  renderChartCursor();
+});
+$("chart-plot").addEventListener("keydown", event => {
+  const last = chart.series.length - 1;
+  if (last < 1) return;
+  const moves = {ArrowLeft: -1, ArrowRight: 1, PageUp: -5, PageDown: 5};
+  if (moves[event.key]) chart.active = Math.min(last, Math.max(0, (chart.active < 0 ? last : chart.active) + moves[event.key]));
+  else if (event.key === "Home") chart.active = 0;
+  else if (event.key === "End") chart.active = last;
+  else return;
+  event.preventDefault();
+  renderChartCursor();
+});
+new ResizeObserver(() => {
+  if (!$("chart-tile").hidden) renderTile(chartSeries());
+}).observe(document.querySelector(".rate-card"), {box: "border-box"});
 $("calc-amount").addEventListener("input", () => {
   amountFields.calc.touched = true;
   renderCalcView();
@@ -1407,6 +1917,7 @@ $("rate-menu").addEventListener("keydown", event => {
 document.addEventListener("pointerdown", event => {
   if (currencyPicker.button && !$("currency-picker").contains(event.target) && !currencyPicker.button.contains(event.target)) closeCurrencyPicker(false);
   if (!$("rate-menu").hidden && !$("rate-menu").contains(event.target) && !$("rate-menu-button").contains(event.target)) closeRateMenu(false);
+  if (!$("source-card").contains(event.target)) toggleSources(false);
 }, true);
 document.addEventListener("pointerdown", event => {
   if ($("color-picker").hidden || $("color-picker").contains(event.target) || $("custom-color").contains(event.target)) return;
@@ -1417,6 +1928,12 @@ document.addEventListener("keydown", event => {
   event.preventDefault();
   closePicker(true);
 });
+document.addEventListener("keydown", event => {
+  if (event.key !== "Escape" || $("source-list").hidden) return;
+  event.preventDefault();
+  toggleSources(false, true);
+});
+$("source-toggle").addEventListener("click", () => toggleSources($("source-list").hidden));
 addEventListener("pagehide", commitAccent);
 document.addEventListener("keydown", event => {
   if (event.key !== "Escape" || event.defaultPrevented || !$("setup").hidden || currentView === "prices") return;
@@ -1448,6 +1965,7 @@ $("version").textContent = `Currency Lens ${chrome.runtime.getManifest().version
 buildLanguages();
 buildSwatches();
 buildCalcGrid();
+document.querySelectorAll(".mode-list .mode-card").forEach((card, index) => card.style.setProperty("--i", index));
 showView("prices");
 if (cachedView) {
   state.settings = SteamFX.normalizeSettings({...SteamFX.defaults, ...cachedView});

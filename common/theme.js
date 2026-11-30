@@ -130,7 +130,7 @@
     return value <= valueFloor ? 1 : (1 - value) / (1 - valueFloor);
   }
 
-  function boundary(hue, samples = 96) {
+  function boundary(hue, samples) {
     return Array.from({length: samples + 1}, (_, index) => {
       const x = index / samples;
       return [x, limitY(hue, x)];
@@ -244,8 +244,8 @@
       const weight = clamp((0.34 - rgbToHsl(pixel)[2]) / 0.1);
       if (!weight) continue;
       for (let channel = 0; channel < 3; channel++) {
-        const base = Math.max(0, pixel[channel] - neutral[channel]);
-        const target = base + (accent[channel] - base) * 0.14;
+        const level = Math.max(0, pixel[channel] - neutral[channel]);
+        const target = level + (accent[channel] - level) * 0.14;
         data[index + channel] = pixel[channel] + (target - pixel[channel]) * weight;
       }
     }

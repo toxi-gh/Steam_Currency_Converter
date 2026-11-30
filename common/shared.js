@@ -89,6 +89,13 @@
 
   const detectedLanguage = detectLanguage();
 
+  const regions = Object.freeze({
+    KZ: "KZT", TR: "USD", AR: "USD", UA: "UAH", RU: "RUB", IN: "INR", BR: "BRL", PL: "PLN", US: "USD", DE: "EUR", GB: "GBP",
+    CN: "CNY", JP: "JPY", KR: "KRW", ID: "IDR", PH: "PHP", VN: "VND", TH: "THB", MY: "MYR", SG: "SGD", HK: "HKD", TW: "TWD",
+    AU: "AUD", NZ: "NZD", CA: "CAD", MX: "MXN", CL: "CLP", CO: "COP", PE: "PEN", UY: "UYU", CR: "CRC", ZA: "ZAR", AE: "AED",
+    SA: "SAR", QA: "QAR", KW: "KWD", IL: "ILS", CH: "CHF", NO: "NOK", AZ: "USD", PK: "USD"
+  });
+
   const defaults = Object.freeze({
     enabled: true,
     language: detectedLanguage,
@@ -98,17 +105,29 @@
     manualRate: "",
     precision: "2",
     tooltips: true,
-    dualPrices: true,
+    dualPrices: false,
     accentColor: "#62eed4",
     setupDone: false,
     setupStep: 0,
     calcSource: "KZT",
     calcCurrencies: Object.freeze(["USD", "EUR", "KZT", "CNY", "UAH"]),
     termsAccepted: false,
-    promptMuted: false
+    promptMuted: false,
+    chartPeriod: "90",
+    chartReverse: false,
+    chartTile: true,
+    animations: true,
+    regions: Object.freeze(["KZ", "TR", "AR", "UA", "RU", "IN", "BR", "PL", "US"]),
+    regionPrices: true,
+    phishingGuard: true,
+    regionSort: "price",
+    regionLocal: true,
+    regionCompare: true,
+    regionShow: "prices"
   });
 
   const calcLimit = 6;
+  const chartPeriods = Object.freeze(["7", "30", "90", "180", "365"]);
 
   const setupSteps = 4;
 
@@ -147,7 +166,18 @@
       calcSource: isCurrency(value.calcSource) ? value.calcSource : defaults.calcSource,
       calcCurrencies: list.filter(code => code === target || ++extras <= calcLimit),
       termsAccepted: value.termsAccepted === true,
-      promptMuted: value.promptMuted === true
+      promptMuted: value.promptMuted === true,
+      chartPeriod: chartPeriods.includes(value.chartPeriod) ? value.chartPeriod : defaults.chartPeriod,
+      chartReverse: value.chartReverse === true,
+      chartTile: value.chartTile !== false,
+      animations: value.animations !== false,
+      regions: Array.isArray(value.regions) ? [...new Set(value.regions.filter(code => typeof code === "string" && Object.hasOwn(regions, code)))] : [...defaults.regions],
+      regionPrices: value.regionPrices !== false,
+      phishingGuard: value.phishingGuard !== false,
+      regionSort: value.regionSort === "name" ? "name" : "price",
+      regionLocal: value.regionLocal !== false,
+      regionCompare: value.regionCompare !== false,
+      regionShow: ["prices", "lows", "both"].includes(value.regionShow) ? value.regionShow : "prices"
     };
   }
 
@@ -178,6 +208,17 @@
   }
 
   const currencyNames = new Map();
+  const regionNames = new Map();
+
+  function regionName(code, language) {
+    const locale = localeOf(language);
+    try {
+      if (!regionNames.has(locale)) regionNames.set(locale, new Intl.DisplayNames([locale], {type: "region"}));
+      return regionNames.get(locale).of(code) || code;
+    } catch {
+      return code;
+    }
+  }
 
   function currencyName(code, language) {
     const locale = localeOf(language);
@@ -227,7 +268,7 @@
     if (!rate || !validTimestamp(entry.fetchedAt)) return null;
     const failure = state.rateFailures?.[pairKey(source, target)];
     const failed = validTimestamp(failure?.at) && failure.at >= entry.fetchedAt;
-    return {...entry, rate, providerUpdatedAt: typeof entry.providerUpdatedAt === "string" ? entry.providerUpdatedAt.slice(0, 80) : "", stale: failed || Date.now() - entry.fetchedAt >= 6 * 60 * 60 * 1000};
+    return {...entry, rate, stale: failed || Date.now() - entry.fetchedAt >= 6 * 60 * 60 * 1000};
   }
 
   function resolveRate(state, source) {
@@ -275,5 +316,5 @@
     return Boolean(settings.enabled && settings.tooltips && !settings.dualPrices);
   }
 
-  globalThis.SteamFX = Object.freeze({releasesUrl, parseVersion, updateStatus, currencies, languages, setupSteps, defaults, isCurrency, currencyFor, localeOf, currencyName, displayMode, displayPatch, currencyFromValue, normalizeSettings, positiveRate, pairKey, validTimestamp, resolvePair, resolveRate, calcLimit, formatMoney, formatRateAmount, currencySign, dualSeparator, dualOriginal, joinDual, tooltipsActive});
+  globalThis.SteamFX = Object.freeze({releasesUrl, parseVersion, updateStatus, currencies, languages, setupSteps, defaults, regions, isCurrency, currencyFor, localeOf, currencyName, regionName, displayMode, displayPatch, currencyFromValue, normalizeSettings, positiveRate, pairKey, validTimestamp, resolvePair, resolveRate, calcLimit, formatMoney, formatRateAmount, currencySign, dualSeparator, dualOriginal, joinDual, tooltipsActive});
 })();

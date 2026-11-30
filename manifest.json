@@ -2,25 +2,31 @@
   "manifest_version": 3,
   "name": "__MSG_extensionName__",
   "description": "__MSG_extensionDescription__",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "minimum_chrome_version": "120",
   "default_locale": "en",
-  "permissions": ["storage", "alarms"],
-  "host_permissions": ["https://steam-currency.ru/*", "https://steam-rates.playwallet.bot/*"],
+  "permissions": ["storage", "alarms", "webNavigation"],
+  "host_permissions": ["https://steam-currency.ru/*", "https://steam-rates.playwallet.bot/*", "https://marketnet.pro/*", "https://csfolder.com/*", "https://store.steampowered.com/*", "https://api.steampowered.com/*", "https://api.augmentedsteam.com/*"],
   "background": {"service_worker": "background.js"},
   "action": {
     "default_title": "Steam Currency Lens",
-    "default_popup": "popup.html",
+    "default_popup": "popup/popup.html",
     "default_icon": {"16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png"}
   },
   "icons": {"16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png"},
   "content_scripts": [{
     "matches": ["https://store.steampowered.com/*", "https://steamcommunity.com/*"],
-    "js": ["shared.js", "price-parser.js", "i18n.js", "theme.js", "content.js"],
-    "css": ["content.css"],
+    "js": ["common/shared.js", "common/price-parser.js", "common/i18n.js", "common/theme.js", "steam/content.js", "steam/regions.js"],
+    "css": ["steam/content.css"],
     "run_at": "document_idle"
+  }, {
+    "matches": ["http://*/*", "https://*/*"],
+    "exclude_matches": ["*://*.steampowered.com/*", "*://*.steamcommunity.com/*", "*://*.steamgames.com/*", "*://*.steamstatic.com/*", "*://*.steamusercontent.com/*", "*://*.steamcontent.com/*", "*://*.steamserver.net/*", "*://*.steamchina.com/*", "*://*.steamdeck.com/*", "*://*.steam-chat.com/*", "*://*.steam.tv/*", "*://*.s.team/*", "*://*.valvesoftware.com/*"],
+    "js": ["guard/guard.js", "guard/guard-ui.js", "guard/guard-page.js"],
+    "all_frames": true,
+    "run_at": "document_start"
   }],
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'none'; connect-src https://steam-currency.ru https://steam-rates.playwallet.bot https://api.github.com"
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src https://steam-currency.ru https://steam-rates.playwallet.bot https://marketnet.pro https://csfolder.com https://store.steampowered.com https://api.steampowered.com https://api.augmentedsteam.com https://api.github.com"
   }
 }

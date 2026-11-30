@@ -856,7 +856,7 @@
     style.textContent = `
       :host { all: initial !important; }
       * { box-sizing: border-box; margin: 0; }
-      .surface { font: 400 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #eaf2fc; -webkit-font-smoothing: antialiased; }
+      .surface { font: 400 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #eaf2fc; -webkit-font-smoothing: antialiased; cursor: default; user-select: none; }
       .mark { display: grid; flex-shrink: 0; place-items: center; border-radius: 12px; background: linear-gradient(145deg, var(--from), var(--to)); box-shadow: inset 0 0 0 1px var(--border); color: var(--accent); }
       .mark svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
       button { font: inherit; cursor: pointer; }
@@ -865,6 +865,30 @@
       .secondary { border: 1px solid #ffffff1c; border-radius: 10px; background: #ffffff08; color: #dbe5f0; font-weight: 600; }
       .secondary:hover { background: #ffffff10; }
       button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      .leaving { pointer-events: none; }
+      @media (prefers-reduced-motion: no-preference) {
+        .motion.backdrop { animation: m-veil .35s ease-out; }
+        .motion .card { animation: m-lens .55s cubic-bezier(.2, .8, .2, 1); }
+        .motion .card > * { animation: m-up .5s cubic-bezier(.2, .8, .2, 1) backwards; }
+        .motion .card > :nth-child(1) { animation-delay: 90ms; }
+        .motion .card > :nth-child(2) { animation-delay: 140ms; }
+        .motion .card > :nth-child(3) { animation-delay: 190ms; }
+        .motion .card > :nth-child(4) { animation-delay: 240ms; }
+        .motion .card .mark { animation: m-pop .55s cubic-bezier(.34, 1.5, .64, 1) .2s backwards; }
+        .motion.backdrop.leaving { animation: m-veil-out .26s ease-in forwards; }
+        .motion.leaving .card { animation: m-lens-out .26s ease-in forwards; }
+        .motion .toast { animation: m-toast .5s cubic-bezier(.2, .9, .3, 1.12); }
+        .motion .toast .mark { animation: m-pop .5s cubic-bezier(.34, 1.5, .64, 1) .12s backwards; }
+        .motion .toast.leaving { animation: m-toast-out .24s ease-in forwards; }
+        @keyframes m-veil { from { opacity: 0; } }
+        @keyframes m-veil-out { to { opacity: 0; } }
+        @keyframes m-lens { from { opacity: 0; filter: blur(8px); transform: translateY(12px) scale(.95); } }
+        @keyframes m-lens-out { to { opacity: 0; filter: blur(6px); transform: scale(.96); } }
+        @keyframes m-up { from { opacity: 0; transform: translateY(8px); } }
+        @keyframes m-pop { 0% { opacity: 0; transform: scale(.5); } 60% { opacity: 1; transform: scale(1.1); } 100% { transform: none; } }
+        @keyframes m-toast { from { opacity: 0; filter: blur(4px); transform: translateX(36px) scale(.96); } }
+        @keyframes m-toast-out { to { opacity: 0; transform: translateX(28px) scale(.97); } }
+      }
       ${css}
     `;
     shadow.append(style);
@@ -879,11 +903,25 @@
     return mark;
   }
 
+  function leave(element, done) {
+    if (!element) return done?.();
+    if (!state.settings.animations || !element.isConnected || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      element.remove();
+      return done?.();
+    }
+    element.classList.add("leaving");
+    setTimeout(() => {
+      element.remove();
+      done?.();
+    }, 260);
+  }
+
   function renderWelcome() {
     const visible = state.settings.enabled && !state.settings.termsAccepted;
     if (!visible) {
-      welcome?.host.remove();
+      const closing = welcome;
       welcome = null;
+      if (closing) leave(closing.backdrop, () => closing.host.remove());
       return;
     }
     if (!welcome) {
@@ -902,6 +940,7 @@
       `);
       const backdrop = document.createElement("div");
       backdrop.className = "backdrop surface";
+      backdrop.classList.toggle("motion", state.settings.animations);
       const card = document.createElement("section");
       card.className = "card";
       card.setAttribute("role", "dialog");
@@ -1000,6 +1039,7 @@
       document.documentElement.append(host);
       noticeLayer = {host, stack};
     }
+    noticeLayer.stack.classList.toggle("motion", state.settings.animations);
     return noticeLayer.stack;
   }
 
@@ -1042,9 +1082,9 @@
   }
 
   function hideNotice() {
-    notice?.toast.remove();
+    const toast = notice?.toast;
     notice = null;
-    releaseNotices();
+    leave(toast, releaseNotices);
   }
 
   function updateNotice() {
@@ -1091,9 +1131,9 @@
     const current = chrome.runtime.getManifest().version;
     const status = SteamFX.updateStatus(updateInfo, current);
     if (!ready || !state.settings.termsAccepted || !status.notify) {
-      updateToast?.toast.remove();
+      const toast = updateToast?.toast;
       updateToast = null;
-      releaseNotices();
+      leave(toast, releaseNotices);
       return;
     }
     if (!updateToast) {
