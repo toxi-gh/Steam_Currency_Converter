@@ -13,6 +13,8 @@
 ![Regions](https://img.shields.io/badge/regions-41-62eed4?style=flat-square&labelColor=0c111d)
 ![License](https://img.shields.io/badge/license-PolyForm%20Strict%201.0.0-62eed4?style=flat-square&labelColor=0c111d)
 
+**[How do I install it?](#installation)**
+
 <img src="docs/images/hero.png" alt="Extension popup: main screen, currency calculator and settings" width="900">
 
 </div>
